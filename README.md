@@ -99,6 +99,7 @@ Quit completely (Cmd+Q), reopen, and **start a new conversation**.
 | `lu_list_courses` | List all courses with enrollment and completion stats |
 | `lu_lookup_user` | Look up a user by email |
 | `lu_search_users` | Search users by exact email or partial name |
+| `lu_search_users_by_domain` | Find every user whose email is on a given domain (e.g. a partner's company domain) |
 | `lu_enrollment_status` | Check a user's course enrollments, completion status, and cert expiry |
 | `lu_course_progress` | Aggregate pass/completion stats for a course; per-user detail for a group |
 | `lu_provision_users` | Bulk-invite users to a group and enroll in courses |
