@@ -4,6 +4,20 @@ All notable changes to the LearnUpon MCP Server are documented here.
 
 ---
 
+## [2.8.0] — 2026-09-25
+
+### Added
+
+- **`lu_search_users_by_domain`** — find every user whose email is on a given domain
+  (e.g. `qrious.co.nz`), regardless of which group they're in or whether they're in a
+  group at all. Neither `lu_search_users` (exact email or name-substring only) nor
+  `lu_list_groups` could answer "is anyone from this partner already in the LMS" when
+  no group exists yet for them — this closes that gap. Reuses the same full-directory
+  pagination as `lu_search_users`'s name-search path and the shared `_user_summary`
+  projection. Verified live: found 3 real, active `@qrious.co.nz` users (none in any
+  group) that a name search for "qrious" had missed entirely — the case that motivated
+  this tool.
+
 ## [2.7.0] — 2026-09-25
 
 ### Added

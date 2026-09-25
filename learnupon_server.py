@@ -586,6 +586,50 @@ def lu_search_users(query: str) -> dict[str, Any]:
         return {"error": str(e), "suggestion": "Run lu_lms_status to verify connectivity."}
 
 
+@mcp.tool()
+def lu_search_users_by_domain(domain: str) -> dict[str, Any]:
+    """
+    Find every LearnUpon user whose email address is on a given domain.
+
+    Useful for checking whether anyone from a partner or customer org (e.g. a company
+    you don't yet have a group for) is already provisioned in the LMS, regardless of
+    which group they're in or whether they're in a group at all.
+
+    Pages the full user directory once — same cost as lu_search_users' name-search path.
+    Matches case-insensitively against the part of the email after '@'; users with
+    pending (unaccepted) invitations won't appear (they aren't real LearnUpon users yet —
+    check lu_get_group_invites for those).
+
+    Args:
+        domain: Email domain to match, e.g. 'qrious.co.nz' (a leading '@' is accepted too).
+    """
+    try:
+        auth, base = get_conn()
+        target = domain.strip().lower().lstrip("@")
+        if not target:
+            return {"error": "domain must not be empty."}
+
+        all_users = _paginate(base, auth, "/api/v1/users", "user")
+        matches = [
+            _user_summary(u)
+            for u in all_users
+            if u.get("email", "").lower().rsplit("@", 1)[-1] == target
+        ]
+        return {
+            "domain": target,
+            "total": len(matches),
+            "users": matches,
+            "suggestion": (
+                "Use lu_enrollment_status or lu_lookup_user with an exact email for full detail."
+                if matches else
+                "No users found on this domain. They may not be provisioned yet, or may "
+                "only exist as pending invites — check lu_get_group_invites for the relevant group."
+            ),
+        }
+    except Exception as e:
+        return {"error": str(e), "suggestion": "Run lu_lms_status to verify connectivity."}
+
+
 # ---------------------------------------------------------------------------
 # MCP Tools — Enrollment & Cert Status
 # ---------------------------------------------------------------------------

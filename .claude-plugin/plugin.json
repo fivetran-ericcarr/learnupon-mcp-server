@@ -1,6 +1,6 @@
 {
   "name": "learnupon",
-  "version": "2.7.0",
+  "version": "2.8.0",
   "description": "LearnUpon LMS integration — provision users, manage groups, track course completion and cert progress",
   "author": {
     "name": "Eric Carr, Fivetran"
