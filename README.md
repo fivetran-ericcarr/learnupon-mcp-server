@@ -9,6 +9,8 @@ Partner Academy for provisioning, cert tracking, and group management.
 learnupon-mcp-server/
 ├── learnupon_server.py       # MCP server — all tools and API logic
 ├── run_server.py             # Entry point for Claude Desktop (uv, handles .env loading)
+├── test_client.py            # Live integration script — calls the real portal via .env
+├── test_oauth.py             # Offline unit tests for OAuth auth (pytest, no network)
 ├── .env.example              # Credential template — copy to .env and fill in
 ├── .gitignore
 ├── README.md
@@ -54,7 +56,37 @@ Save these files to a local directory (e.g. `~/mcp/learnupon/`):
 cp .env.example .env
 ```
 
-Edit `.env` and fill in your credentials:
+Edit `.env` and set `LU_SUBDOMAIN` (always required), then pick one way to authenticate.
+
+**Option A — OAuth app (recommended):**
+```bash
+LU_SUBDOMAIN=yoursubdomain
+LU_OAUTH_CLIENT_ID=your_client_id_here
+LU_OAUTH_CLIENT_SECRET=your_client_secret_here
+```
+
+To create the OAuth app:
+1. In LearnUpon admin, go to **Settings → Integrations → OAuth** and click **Create app**.
+   (Availability depends on your LearnUpon plan; a portal can connect up to 3 apps.)
+2. Fill in the form:
+   - **App name:** e.g. `LearnUpon MCP Server`
+   - **App URL:** any valid URL, e.g. the repo URL. It is only a label.
+   - **Redirect URL:** required by the form but never used by this server. It must be an
+     `https` URL and localhost is rejected, so use a placeholder such as
+     `https://example.com/callback`.
+   - **Enforce PKCE:** unchecked
+   - **Allow admins without portal settings access to give consent:** unchecked
+   - **Token expiry:** 1 Hour
+3. Save, copy the **client ID**, then generate a **client secret**. The secret is shown
+   only once, so paste it into `.env` straight away. An app can hold up to 2 secrets,
+   which lets you rotate without downtime.
+
+Why OAuth: the portal has a single API key pair, and regenerating it breaks every other
+integration that uses it. An OAuth app has its own client ID and secret, so it can be
+rotated or revoked without affecting anything else. Give each integration its own app
+rather than sharing one.
+
+**Option B — API key (legacy):**
 ```bash
 LU_SUBDOMAIN=yoursubdomain
 LU_API_KEY=your_api_key_here
@@ -62,6 +94,23 @@ LU_API_SECRET=your_api_secret_here
 ```
 
 API credentials are in LearnUpon admin: **Settings → Integrations → API**.
+
+**Which one is used:** if either `LU_OAUTH_*` variable is set, the server uses OAuth and
+both must be set. A half-configured pair is an error that names the missing variable;
+there is no silent fallback to the API key. If neither is set, the server uses
+`LU_API_KEY` / `LU_API_SECRET` as before. If both sets are present, OAuth wins.
+
+#### Authentication
+
+With OAuth, the server fetches an access token for you using the `client_credentials`
+grant (`https://{subdomain}.learnupon.com/oauth/token`). No browser sign-in is involved.
+The token is valid for 1 hour and is held in memory only; nothing is written to disk. The
+server requests a new one shortly before it expires (60 seconds, or half the lifetime for
+very short-lived tokens), and if the API ever returns
+401 it refreshes the token and retries the request once. There is nothing to refresh by
+hand.
+
+OAuth and API key requests count against the same per-portal rate limit.
 
 ### 4. Add to Claude Desktop config
 
@@ -95,6 +144,7 @@ Quit completely (Cmd+Q), reopen, and **start a new conversation**.
 
 | Tool | Description |
 |------|-------------|
+| `lu_lms_status` | Connectivity check and LMS snapshot (groups, courses, enrollments, pass rate); reports `auth_mode` |
 | `lu_list_groups` | List all groups with member counts |
 | `lu_list_courses` | List all courses with enrollment and completion stats |
 | `lu_lookup_user` | Look up a user by email |
@@ -103,6 +153,7 @@ Quit completely (Cmd+Q), reopen, and **start a new conversation**.
 | `lu_enrollment_status` | Check a user's course enrollments, completion status, and cert expiry |
 | `lu_course_progress` | Aggregate pass/completion stats for a course; per-user detail for a group |
 | `lu_provision_users` | Bulk-invite users to a group and enroll in courses |
+| `lu_get_group_invites` | List a group's invites with status and per-user `accept_url` (an invite log, not the member roster) |
 | `lu_add_group_membership` | Add an existing (already-registered) user straight into a group, no invite email |
 
 ---
@@ -137,7 +188,27 @@ Quit completely (Cmd+Q), reopen, and **start a new conversation**.
 
 **Auth errors:**
 - Confirm `.env` is in the same directory as `run_server.py`
-- Verify credentials in LearnUpon: Settings → Integrations → API
+- Run `lu_lms_status` and check `auth_mode` (`"oauth"` or `"api_key"`) to see which
+  credentials the server is actually using
+- **OAuth:** a 401 from the token request means the client ID or secret is wrong, or the
+  app or secret was deleted in Settings → Integrations → OAuth. Generate a new secret if needed.
+- **API key:** a 401 usually means someone regenerated the portal's key pair. Get the
+  current values from Settings → Integrations → API (or switch to OAuth).
+- Only one of `LU_OAUTH_CLIENT_ID` / `LU_OAUTH_CLIENT_SECRET` set produces a clear error
+  naming the missing variable. Set both, or remove both to use the API key.
+
+---
+
+## Tests
+
+Offline unit tests for the OAuth flow (no network, no credentials needed):
+
+```bash
+uv run --no-project --with 'mcp[cli]>=2,<3' --with requests --with python-dotenv --with pytest python -m pytest -p no:cacheprovider test_oauth.py -q
+```
+
+`test_client.py` is a live integration script: it calls the real LearnUpon portal using
+the credentials in `.env`.
 
 ---
 
@@ -191,6 +262,13 @@ number of records returned by `/api/v1/enrollments/search`:
 
 Prefer counts derived from the records themselves. Pagination is not the culprit here:
 every enrollment id comes back exactly once, verified across all courses.
+
+### The OAuth app form rejects localhost redirect URLs
+
+Creating an OAuth app requires a Redirect URL, and the form only accepts `https` URLs
+that are not localhost. This server never uses the redirect (it uses the
+`client_credentials` grant), so any placeholder such as `https://example.com/callback`
+works.
 
 ### A learner can hold several enrollment records on one course
 

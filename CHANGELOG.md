@@ -4,6 +4,60 @@ All notable changes to the LearnUpon MCP Server are documented here.
 
 ---
 
+## [2.9.0] — 2026-12-09
+
+### Added
+
+- **OAuth 2.0 client-credentials authentication.** Set `LU_OAUTH_CLIENT_ID` and
+  `LU_OAUTH_CLIENT_SECRET` (from an OAuth app created in LearnUpon admin → Settings →
+  Integrations → OAuth) and the server fetches a bearer token from
+  `https://{subdomain}.learnupon.com/oauth/token`, sending the client id and secret as HTTP
+  Basic auth. API calls then send `Authorization: Bearer <token>`. No browser sign-in; the
+  app's redirect URL is never used. An OAuth app can be rotated or revoked without touching
+  the portal's single API key pair, which other integrations may depend on.
+
+- **Automatic token renewal.** The 1-hour token is kept in memory only (nothing written to
+  disk) and renewed before expiry, with a margin of 60 seconds or half the token lifetime,
+  whichever is smaller, so an app configured with a very short expiry does not fetch a new
+  token on every call. On a 401 from the API the server refreshes the
+  token and retries the request once.
+
+- **`auth_mode` in `lu_lms_status`** — `"oauth"` or `"api_key"`, so it is clear which
+  credentials are in use.
+
+- **`test_oauth.py`** — offline unit tests for the OAuth flow:
+  `uv run --no-project --with 'mcp[cli]>=2,<3' --with requests --with python-dotenv --with pytest python -m pytest -p no:cacheprovider test_oauth.py -q`.
+  `test_client.py` remains the live integration script.
+
+### Changed
+
+- **Credential selection in `get_conn()`.** If either OAuth variable is set, OAuth is used
+  and both must be set; a half-configured pair is an error naming the missing variable, with
+  no silent fallback. If both OAuth and API key credentials are present, OAuth wins. With no
+  OAuth variables set, the server uses API key + secret over HTTP Basic auth. API-key auth
+  is unchanged apart from trimming whitespace around the values; a half-configured API-key
+  pair still produces an error naming the missing variable, as before.
+  `.env.example` and the README now present OAuth as the recommended option.
+
+### Verified
+
+- Against the `fivetranpartneracademy` portal on 2026-12-09: the `client_credentials` grant
+  returns a 1-hour bearer token, and `/api/v1` accepts it via the `Authorization: Bearer`
+  header.
+- Also confirmed read-only on 2026-12-09 against the live portal:
+  - LearnUpon does not cancel an older token when it issues a new one to the same app: two
+    tokens issued back to back, plus the server's earlier one, all returned 200. Several
+    processes can therefore share one OAuth app.
+  - Recovery from a rejected token works end to end: with the cached token replaced by an
+    invalid one, the next call succeeded after one automatic token fetch.
+  - The full `test_client.py` run passed under OAuth (23 checks).
+- **Write access (partly verified):** a deliberately invalid `POST /api/v1/group_invites`
+  (group ID 0, no email address) under OAuth returned `400 Email addresses can not be empty`
+  rather than 401/403, so the request passed authentication and reached validation. No invite
+  was created. A real invite via `lu_provision_users` has not yet been sent under OAuth.
+
+---
+
 ## [2.8.0] — 2026-09-25
 
 ### Added

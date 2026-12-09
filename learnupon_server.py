@@ -4,10 +4,21 @@ LearnUpon MCP Server
 
 Exposes LearnUpon LMS operations as MCP tools for Claude.
 
-Required environment variables:
-  LU_API_KEY      — LearnUpon API key
-  LU_API_SECRET   — LearnUpon API secret
-  LU_SUBDOMAIN    — LearnUpon subdomain (e.g. 'fivetranpartner')
+Environment variables:
+  LU_SUBDOMAIN            — LearnUpon subdomain (e.g. 'fivetranpartner'). Always required.
+
+  Credentials, option 1 (recommended): OAuth 2.0 client credentials
+  LU_OAUTH_CLIENT_ID      — LearnUpon OAuth client id
+  LU_OAUTH_CLIENT_SECRET  — LearnUpon OAuth client secret
+
+  Credentials, option 2 (legacy): HTTP Basic auth with an API key
+  LU_API_KEY              — LearnUpon API key
+  LU_API_SECRET           — LearnUpon API secret
+
+  Precedence: if either LU_OAUTH_* variable is set, OAuth is used and both must
+  be set (there is no silent fallback to the API key). Otherwise the server uses
+  LU_API_KEY / LU_API_SECRET. Access tokens are cached in memory only, renewed
+  shortly before they expire, and re-requested once if LearnUpon rejects one.
 
 Install dependencies:
   uv run run_server.py       # recommended — deps declared inline in run_server.py
@@ -22,7 +33,8 @@ from typing import Any
 
 try:
     import requests
-    from requests.auth import HTTPBasicAuth
+    from requests.auth import AuthBase, HTTPBasicAuth
+    from requests.cookies import extract_cookies_to_jar
 except ImportError:
     print("Missing dependency: pip install requests", file=sys.stderr)
     sys.exit(1)
@@ -55,19 +67,172 @@ POST_HEADERS = {"Content-Type": "application/json", "Accept": "application/json"
 # same TCP/TLS connection instead of paying a fresh handshake per request.
 _session = requests.Session()
 
+_OAUTH_SCOPE = "full offline_access"
+_OAUTH_REFRESH_MARGIN = 60  # seconds before expiry at which a new token is requested
+_OAUTH_DEFAULT_EXPIRES_IN = 3600  # used when the token response omits expires_in
+
+
+class LearnUponOAuth(AuthBase):
+    """Bearer-token auth for LearnUpon using the OAuth 2.0 client_credentials grant.
+
+    Tokens live in memory only and are never written to disk. The refresh token
+    LearnUpon returns is ignored: when the access token is within
+    _OAUTH_REFRESH_MARGIN seconds of expiry, a new one is requested with
+    client_credentials. If an API call is rejected with 401, the token is
+    discarded and the request is resent exactly once with a fresh token.
+    """
+
+    def __init__(self, base_url, client_id, client_secret):
+        self.base_url = base_url
+        # _cached_directory keys its cache on auth.username, so expose the client id here.
+        self.username = client_id
+        self._client_id = client_id
+        self._client_secret = client_secret
+        self._token = None
+        self._refresh_at = 0.0  # time.monotonic() deadline after which a new token is fetched
+        self._lock = threading.Lock()
+
+    def __repr__(self):
+        return f"LearnUponOAuth(base_url={self.base_url!r}, client_id={self._client_id!r})"
+
+    def _fetch_token_locked(self):
+        """Request a new access token. Caller must hold self._lock."""
+        # Explicit Basic auth here, so this request never passes through the bearer auth.
+        resp = _session.post(
+            f"{self.base_url}/oauth/token",
+            auth=HTTPBasicAuth(self._client_id, self._client_secret),
+            data={"grant_type": "client_credentials", "scope": _OAUTH_SCOPE},
+            headers={"Accept": "application/json"},
+            timeout=30,
+        )
+        _raise_for_response(resp, context="OAuth token request")
+        try:
+            data = resp.json()
+        except ValueError:
+            raise RuntimeError(
+                f"OAuth token request: {resp.status_code} response was not valid JSON."
+            ) from None
+        token = data.get("access_token") if isinstance(data, dict) else None
+        if not token:
+            raise RuntimeError(
+                f"OAuth token request: {resp.status_code} response did not include an access_token."
+            )
+        try:
+            expires_in = float(data.get("expires_in"))
+        except (TypeError, ValueError):
+            expires_in = 0.0
+        if not expires_in > 0:  # missing, non-numeric, zero, negative or NaN
+            expires_in = float(_OAUTH_DEFAULT_EXPIRES_IN)
+        # Renew _OAUTH_REFRESH_MARGIN seconds early, but never more than halfway
+        # through the token's life, so short-lived tokens are not stale on arrival.
+        margin = min(_OAUTH_REFRESH_MARGIN, expires_in / 2)
+        self._token = token
+        self._refresh_at = time.monotonic() + expires_in - margin
+
+    def _get_token(self, stale=None):
+        """Return a valid access token, fetching one if needed.
+
+        stale: a token that was just rejected. It is dropped only if it is still
+        the cached one, so parallel callers that saw the same 401 trigger one fetch.
+        """
+        with self._lock:
+            if stale is not None and self._token == stale:
+                self._token = None
+            if self._token is None or time.monotonic() >= self._refresh_at:
+                self._fetch_token_locked()
+            return self._token
+
+    def __call__(self, r):
+        r.headers["Authorization"] = f"Bearer {self._get_token()}"
+        r.register_hook("response", self._handle_401)
+        return r
+
+    def _handle_401(self, resp, **kwargs):
+        """On 401, get a fresh token and resend the request once (pattern from HTTPDigestAuth)."""
+        if resp.status_code != 401 or getattr(resp.request, "_lu_oauth_retried", False):
+            return resp
+        sent = resp.request.headers.get("Authorization", "")
+        if not sent.startswith("Bearer "):
+            return resp
+        new_token = self._get_token(stale=sent[len("Bearer "):])
+
+        # Consume content and release the original connection so it can be reused.
+        resp.content
+        resp.close()
+        prep = resp.request.copy()
+        extract_cookies_to_jar(prep._cookies, resp.request, resp.raw)
+        prep.prepare_cookies(prep._cookies)
+        prep.headers["Authorization"] = f"Bearer {new_token}"
+        prep._lu_oauth_retried = True  # a second 401 is returned as is
+        _r = resp.connection.send(prep, **kwargs)
+        _r.history.append(resp)
+        _r.request = prep
+        return _r
+
+
+# One LearnUponOAuth per credential set, so the token cache survives across tool calls.
+_oauth_instances = {}
+_oauth_instances_lock = threading.Lock()
+
+
+def _auth_mode():
+    """Return 'oauth' or 'api_key' based on which credential variables are set, else None."""
+    if os.environ.get("LU_OAUTH_CLIENT_ID", "").strip() or os.environ.get("LU_OAUTH_CLIENT_SECRET", "").strip():
+        return "oauth"
+    if os.environ.get("LU_API_KEY", "").strip() or os.environ.get("LU_API_SECRET", "").strip():
+        return "api_key"
+    return None
+
 
 def get_conn():
-    """Return (auth, base_url) from environment variables."""
-    key = os.environ.get("LU_API_KEY", "")
-    secret = os.environ.get("LU_API_SECRET", "")
-    subdomain = os.environ.get("LU_SUBDOMAIN", "")
-    missing = [k for k, v in [("LU_API_KEY", key), ("LU_API_SECRET", secret), ("LU_SUBDOMAIN", subdomain)] if not v]
-    if missing:
+    """Return (auth, base_url) from environment variables.
+
+    OAuth (LU_OAUTH_CLIENT_ID / LU_OAUTH_CLIENT_SECRET) wins when set; otherwise
+    HTTP Basic auth with LU_API_KEY / LU_API_SECRET.
+    """
+    subdomain = os.environ.get("LU_SUBDOMAIN", "").strip()
+    client_id = os.environ.get("LU_OAUTH_CLIENT_ID", "").strip()
+    client_secret = os.environ.get("LU_OAUTH_CLIENT_SECRET", "").strip()
+    key = os.environ.get("LU_API_KEY", "").strip()
+    secret = os.environ.get("LU_API_SECRET", "").strip()
+
+    if not subdomain:
         raise RuntimeError(
-            f"Missing environment variables: {', '.join(missing)}. "
+            "Missing environment variable: LU_SUBDOMAIN. "
             "Check your .env file in the server directory."
         )
-    return HTTPBasicAuth(key, secret), f"https://{subdomain}.learnupon.com"
+    base = f"https://{subdomain}.learnupon.com"
+
+    if client_id or client_secret:
+        missing = [k for k, v in [("LU_OAUTH_CLIENT_ID", client_id), ("LU_OAUTH_CLIENT_SECRET", client_secret)] if not v]
+        if missing:
+            raise RuntimeError(
+                f"Missing environment variable: {', '.join(missing)}. "
+                "Set both LU_OAUTH_CLIENT_ID and LU_OAUTH_CLIENT_SECRET to use OAuth "
+                "(or remove both to use LU_API_KEY / LU_API_SECRET)."
+            )
+        cache_key = (base, client_id, client_secret)
+        with _oauth_instances_lock:
+            auth = _oauth_instances.get(cache_key)
+            if auth is None:
+                auth = LearnUponOAuth(base, client_id, client_secret)
+                _oauth_instances[cache_key] = auth
+        return auth, base
+
+    if key or secret:
+        missing = [k for k, v in [("LU_API_KEY", key), ("LU_API_SECRET", secret)] if not v]
+        if missing:
+            raise RuntimeError(
+                f"Missing environment variable: {', '.join(missing)}. "
+                "Set both LU_API_KEY and LU_API_SECRET to use API key auth "
+                "(or set LU_OAUTH_CLIENT_ID and LU_OAUTH_CLIENT_SECRET to use OAuth, recommended)."
+            )
+        return HTTPBasicAuth(key, secret), base
+
+    raise RuntimeError(
+        "Missing LearnUpon credentials. Set LU_OAUTH_CLIENT_ID and LU_OAUTH_CLIENT_SECRET "
+        "(recommended) or LU_API_KEY and LU_API_SECRET in your .env file in the server directory."
+    )
 
 
 # ---------------------------------------------------------------------------
@@ -417,6 +582,7 @@ def lu_lms_status() -> dict[str, Any]:
 
         return {
             "status": "connected",
+            "auth_mode": "oauth" if isinstance(auth, LearnUponOAuth) else "api_key",
             "subdomain": os.environ.get("LU_SUBDOMAIN", ""),
             "total_groups": len(groups),
             "total_courses": len(courses),
@@ -425,17 +591,26 @@ def lu_lms_status() -> dict[str, Any]:
             "suggestion": "Use lu_list_groups or lu_list_courses to explore details.",
         }
     except RuntimeError as e:
-        return {
-            "status": "misconfigured",
-            "error": str(e),
-            "suggestion": "Check that LU_API_KEY, LU_API_SECRET, and LU_SUBDOMAIN are set in your .env file.",
-        }
+        result = {"status": "misconfigured", "error": str(e)}
+        mode = _auth_mode()
+        if mode:
+            result["auth_mode"] = mode
+        result["suggestion"] = (
+            "Check that LU_SUBDOMAIN is set in your .env file, plus either "
+            "LU_OAUTH_CLIENT_ID and LU_OAUTH_CLIENT_SECRET (recommended) or "
+            "LU_API_KEY and LU_API_SECRET."
+        )
+        return result
     except Exception as e:
-        return {
-            "status": "error",
-            "error": str(e),
-            "suggestion": "Verify your API credentials and network access to LearnUpon.",
-        }
+        result = {"status": "error", "error": str(e)}
+        mode = _auth_mode()
+        if mode:
+            result["auth_mode"] = mode
+        result["suggestion"] = (
+            "Verify your credentials (LU_OAUTH_CLIENT_ID / LU_OAUTH_CLIENT_SECRET, or "
+            "LU_API_KEY / LU_API_SECRET) and network access to LearnUpon."
+        )
+        return result
 
 
 # ---------------------------------------------------------------------------
