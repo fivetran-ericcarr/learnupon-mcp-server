@@ -78,6 +78,8 @@ def test_credentials():
         assert auth is not None
         assert base.startswith("https://")
         _pass(f"Connected to {base}")
+        mode = "oauth" if type(auth).__name__ == "LearnUponOAuth" else "api_key"
+        _pass(f"Auth mode: {mode}")
     except Exception as e:
         _fail("get_conn() raised an exception", str(e))
         sys.exit(1)
