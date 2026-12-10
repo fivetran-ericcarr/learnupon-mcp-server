@@ -4,6 +4,31 @@ All notable changes to the LearnUpon MCP Server are documented here.
 
 ---
 
+## [2.9.1] — 2026-12-10
+
+### Fixed
+
+- **Enrollment in `lu_provision_users` always failed for registered users** with
+  `400 failed to find the enrollment specified`. The request named the learner by
+  `user_id`, but LearnUpon's enrollment API identifies the learner by `email` or `username`.
+  The request now sends the user's email. This affected API key and OAuth equally; it was not
+  caused by the 2.9.0 auth change.
+
+### Added
+
+- **`test_provision.py`** — offline tests that check the provisioning request payloads,
+  including that enrollment sends `email` and never `user_id`.
+
+### Verified
+
+- Write access on the `fivetranpartneracademy` portal on 2026-12-10, with two test users, one
+  per auth path. OAuth and the API key gave identical results: creating a group, sending group
+  invites, creating an enrollment (with this fix) and deleting an enrollment all returned 200.
+  With the old `user_id` payload, enrollment returned 400 on both paths. The test enrollments
+  were deleted afterwards.
+
+---
+
 ## [2.9.0] — 2026-12-09
 
 ### Added
