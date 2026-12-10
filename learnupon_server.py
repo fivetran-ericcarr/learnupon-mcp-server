@@ -1363,10 +1363,13 @@ def lu_provision_users(
                         "message": "Re-run after user accepts their invitation",
                     }
                 else:
+                    # LearnUpon identifies the learner by email or username, not user_id.
+                    # Sending user_id is rejected with 400 "failed to find the enrollment
+                    # specified", for API key and OAuth alike.
                     enroll_resp = api_post(
                         f"{base}/api/v1/enrollments",
                         auth,
-                        {"Enrollment": {"user_id": lu_user["id"], "course_id": course_id}},
+                        {"Enrollment": {"email": lu_user.get("email") or email, "course_id": course_id}},
                     )
                     if enroll_resp.status_code in (200, 201):
                         enroll_result = {"status": "enrolled", "course": course_name_key, "message": "Enrolled"}

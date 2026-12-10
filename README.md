@@ -11,6 +11,7 @@ learnupon-mcp-server/
 ├── run_server.py             # Entry point for Claude Desktop (uv, handles .env loading)
 ├── test_client.py            # Live integration script — calls the real portal via .env
 ├── test_oauth.py             # Offline unit tests for OAuth auth (pytest, no network)
+├── test_provision.py         # Offline unit tests for provisioning request payloads
 ├── .env.example              # Credential template — copy to .env and fill in
 ├── .gitignore
 ├── README.md
@@ -204,7 +205,7 @@ Quit completely (Cmd+Q), reopen, and **start a new conversation**.
 Offline unit tests for the OAuth flow (no network, no credentials needed):
 
 ```bash
-uv run --no-project --with 'mcp[cli]>=2,<3' --with requests --with python-dotenv --with pytest python -m pytest -p no:cacheprovider test_oauth.py -q
+uv run --no-project --with 'mcp[cli]>=2,<3' --with requests --with python-dotenv --with pytest python -m pytest -p no:cacheprovider test_oauth.py test_provision.py -q
 ```
 
 `test_client.py` is a live integration script: it calls the real LearnUpon portal using
