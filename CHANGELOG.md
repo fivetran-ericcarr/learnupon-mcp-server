@@ -39,6 +39,14 @@ All notable changes to the LearnUpon MCP Server are documented here.
   pair still produces an error naming the missing variable, as before.
   `.env.example` and the README now present OAuth as the recommended option.
 
+### Fixed
+
+- **Enrollment in `lu_provision_users` always failed for registered users** with
+  `400 failed to find the enrollment specified`. The request named the learner by
+  `user_id`, but LearnUpon's enrollment API identifies the learner by `email` or `username`.
+  The request now sends the user's email. This affected API key and OAuth equally; it was not
+  caused by the auth change. New offline tests in `test_provision.py` check the payload.
+
 ### Verified
 
 - Against the `fivetranpartneracademy` portal on 2026-12-09: the `client_credentials` grant
@@ -51,10 +59,10 @@ All notable changes to the LearnUpon MCP Server are documented here.
   - Recovery from a rejected token works end to end: with the cached token replaced by an
     invalid one, the next call succeeded after one automatic token fetch.
   - The full `test_client.py` run passed under OAuth (23 checks).
-- **Write access (partly verified):** a deliberately invalid `POST /api/v1/group_invites`
-  (group ID 0, no email address) under OAuth returned `400 Email addresses can not be empty`
-  rather than 401/403, so the request passed authentication and reached validation. No invite
-  was created. A real invite via `lu_provision_users` has not yet been sent under OAuth.
+- **Write access, verified on 2026-12-10** against the live portal with test users, on
+  OAuth and on the API key alike: creating a group, sending group invites, creating an
+  enrollment (with the fix below) and deleting an enrollment all returned 200. The test
+  enrollments were deleted afterwards.
 
 ---
 
